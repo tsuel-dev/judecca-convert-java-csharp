@@ -1,0 +1,965 @@
+// =========================================================================
+// Pure Judecca Java / C# Lexer, Parser & Lowering (src/parser_java_csharp.jud)
+// =========================================================================
+
+:is_id0<c:word> -> word {
+    c 97 >= c 122 <= :and c 65 >= c 90 <= :and :or c 95 = :or;
+};
+
+:is_idc<c:word> -> word {
+    c :is_id0 c 48 >= c 57 <= :and :or;
+};
+
+:tpush<st:word kind:word val:word> -> void {
+    [tb::st 16 :r64];
+    [cnt::st 24 :r64];
+    tb cnt 16 * kind :w64;
+    tb cnt 16 * 8 + val :w64;
+    st 24 cnt 1 + :w64;
+};
+
+:tpeek<st:word> -> word {
+    [p::st 32 :r64];
+    p st 24 :r64 >= ?{ 0 :return; }:{ 0 :drop; };
+    st 16 :r64 p 16 * :r64;
+};
+
+:tpeek1<st:word> -> word {
+    [p::st 32 :r64 1 +];
+    p st 24 :r64 >= ?{ 0 :return; }:{ 0 :drop; };
+    st 16 :r64 p 16 * :r64;
+};
+
+:tval<st:word> -> word {
+    [p::st 32 :r64];
+    p st 24 :r64 >= ?{ 0 :return; }:{ 0 :drop; };
+    st 16 :r64 p 16 * 8 + :r64;
+};
+
+:tbump<st:word> -> word {
+    [p::st 32 :r64];
+    p st 24 :r64 >= ?{ 0 :return; }:{ 0 :drop; };
+    [k::st 16 :r64 p 16 * :r64];
+    st 32 p 1 + :w64;
+    k;
+};
+
+:tkw<st:word cstr:word> -> word {
+    st :tpeek 1 != ?{ 0 :return; }:{ 0 :drop; };
+    st st :tval cstr :seqc;
+};
+
+:jc_lex<st:word> -> void {
+    [sb::st 0 :r64];
+    [slen::st 8 :r64];
+    [i::0];
+    st 24 0 :w64;
+    st 32 0 :w64;
+
+    2000000 #{
+        i slen >= ?{ :break; }:{ 0 :drop; };
+        [c::sb i :bget];
+        c 32 = c 9 = :or c 13 = :or c 10 = :or ?{ i 1 + -> i; :continue; }:{ 0 :drop; };
+
+        // Comments
+        c 47 = i 1 + slen < :and ?{
+            sb i 1 + :bget 47 = ?{
+                i 2 + -> i;
+                200000 #{ i slen >= ?{ :break; }:{ 0 :drop; }; sb i :bget 10 = ?{ i 1 + -> i; :break; }:{ 0 :drop; }; i 1 + -> i; };
+                :continue;
+            }:{ 0 :drop; };
+            sb i 1 + :bget 42 = ?{
+                i 2 + -> i;
+                200000 #{
+                    i slen >= ?{ :break; }:{ 0 :drop; };
+                    sb i :bget 42 = i 1 + slen < :and ?{
+                        sb i 1 + :bget 47 = ?{ i 2 + -> i; :break; }:{ 0 :drop; };
+                    }:{ 0 :drop; };
+                    i 1 + -> i;
+                };
+                :continue;
+            }:{ 0 :drop; };
+        }:{ 0 :drop; };
+
+        // Java annotations @Name(...)
+        c 64 = ?{
+            i 1 + -> i;
+            // C# verbatim string @"..."?
+            i slen < sb i :bget 34 = :and ?{
+                34 -> c;
+            }:{
+                64 #{ i slen >= ?{ :break; }:{ 0 :drop; }; sb i :bget :is_idc 0 = ?{ :break; }:{ 0 :drop; }; i 1 + -> i; };
+                :continue;
+            };
+        }:{ 0 :drop; };
+
+        // C# interpolated string $"..."
+        c 36 = i 1 + slen < :and ?{
+            sb i 1 + :bget 34 = ?{ i 1 + -> i; 34 -> c; }:{ 0 :drop; };
+        }:{ 0 :drop; };
+
+        // String literal
+        c 34 = ?{
+            i 1 + -> i;
+            [tbuf::4096 :ffi_buf_alloc];
+            [tl::0];
+            4090 #{
+                i slen >= ?{ :break; }:{ 0 :drop; };
+                [ch::sb i :bget];
+                ch 34 = ?{ i 1 + -> i; :break; }:{ 0 :drop; };
+                ch 92 = i 1 + slen < :and ?{
+                    [nc::sb i 1 + :bget];
+                    nc 110 = ?{ 10 -> ch; }:{ nc 116 = ?{ 9 -> ch; }:{ nc -> ch; }; };
+                    i 2 + -> i;
+                }:{ i 1 + -> i; };
+                tbuf tl ch :bset;
+                tl 1 + -> tl;
+            };
+            st 3 st tbuf 0 tl :sp_buf :tpush;
+            tbuf :ffi_buf_free :drop;
+            :continue;
+        }:{ 0 :drop; };
+
+        // Char literal 'a'
+        c 39 = ?{
+            i 1 + -> i;
+            [cv::0];
+            i slen < ?{
+                sb i :bget -> cv;
+                cv 92 = i 1 + slen < :and ?{ i 1 + -> i; sb i :bget -> cv; }:{ 0 :drop; };
+                i 1 + -> i;
+            }:{ 0 :drop; };
+            i slen < sb i :bget 39 = :and ?{ i 1 + -> i; }:{ 0 :drop; };
+            st 2 st st "" :sp_cstr cv :sp_cat_u64 :tpush;
+            :continue;
+        }:{ 0 :drop; };
+
+        // Ident
+        c :is_id0 ?{
+            [st0::i];
+            i 1 + -> i;
+            256 #{ i slen >= ?{ :break; }:{ 0 :drop; }; sb i :bget :is_idc 0 = ?{ :break; }:{ 0 :drop; }; i 1 + -> i; };
+            st 1 st sb st0 i st0 - :sp_buf :tpush;
+            :continue;
+        }:{ 0 :drop; };
+
+        // Number
+        c 48 >= c 57 <= :and ?{
+            [st0::i];
+            i 1 + -> i;
+            128 #{ i slen >= ?{ :break; }:{ 0 :drop; }; sb i :bget :is_idc 0 = ?{ :break; }:{ 0 :drop; }; i 1 + -> i; };
+            st 2 st sb st0 i st0 - :sp_buf :tpush;
+            :continue;
+        }:{ 0 :drop; };
+
+        [c1::0]; [c2::0];
+        i 1 + slen < ?{ sb i 1 + :bget -> c1; }:{ 0 :drop; };
+        i 2 + slen < ?{ sb i 2 + :bget -> c2; }:{ 0 :drop; };
+
+        c 62 = c1 62 = :and c2 62 = :and ?{ st 41 0 :tpush; i 3 + -> i; :continue; }:{ 0 :drop; }; // >>>
+        c 60 = c1 60 = :and c2 61 = :and ?{ st 59 0 :tpush; i 3 + -> i; :continue; }:{ 0 :drop; };
+        c 62 = c1 62 = :and c2 61 = :and ?{ st 60 0 :tpush; i 3 + -> i; :continue; }:{ 0 :drop; };
+
+        c 61 = c1 62 = :and ?{ st 22 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; }; // =>
+        c 45 = c1 62 = :and ?{ st 21 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 43 = c1 43 = :and ?{ st 61 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 45 = c1 45 = :and ?{ st 62 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 60 = c1 60 = :and ?{ st 40 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 62 = c1 62 = :and ?{ st 41 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 61 = c1 61 = :and ?{ st 42 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 33 = c1 61 = :and ?{ st 43 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 60 = c1 61 = :and ?{ st 45 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 62 = c1 61 = :and ?{ st 47 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 38 = c1 38 = :and ?{ st 48 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 124 = c1 124 = :and ?{ st 49 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 43 = c1 61 = :and ?{ st 51 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 45 = c1 61 = :and ?{ st 52 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 42 = c1 61 = :and ?{ st 53 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 47 = c1 61 = :and ?{ st 54 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 37 = c1 61 = :and ?{ st 55 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 38 = c1 61 = :and ?{ st 56 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 124 = c1 61 = :and ?{ st 57 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+        c 94 = c1 61 = :and ?{ st 58 0 :tpush; i 2 + -> i; :continue; }:{ 0 :drop; };
+
+        i 1 + -> i;
+        c 40 = ?{ st 10 0 :tpush; :continue; }:{ 0 :drop; };
+        c 41 = ?{ st 11 0 :tpush; :continue; }:{ 0 :drop; };
+        c 123 = ?{ st 12 0 :tpush; :continue; }:{ 0 :drop; };
+        c 125 = ?{ st 13 0 :tpush; :continue; }:{ 0 :drop; };
+        c 91 = ?{ st 14 0 :tpush; :continue; }:{ 0 :drop; };
+        c 93 = ?{ st 15 0 :tpush; :continue; }:{ 0 :drop; };
+        c 59 = ?{ st 16 0 :tpush; :continue; }:{ 0 :drop; };
+        c 44 = ?{ st 17 0 :tpush; :continue; }:{ 0 :drop; };
+        c 46 = ?{ st 18 0 :tpush; :continue; }:{ 0 :drop; };
+        c 58 = ?{ st 19 0 :tpush; :continue; }:{ 0 :drop; };
+        c 63 = ?{ st 23 0 :tpush; :continue; }:{ 0 :drop; };
+        c 43 = ?{ st 30 0 :tpush; :continue; }:{ 0 :drop; };
+        c 45 = ?{ st 31 0 :tpush; :continue; }:{ 0 :drop; };
+        c 42 = ?{ st 32 0 :tpush; :continue; }:{ 0 :drop; };
+        c 47 = ?{ st 33 0 :tpush; :continue; }:{ 0 :drop; };
+        c 37 = ?{ st 34 0 :tpush; :continue; }:{ 0 :drop; };
+        c 38 = ?{ st 35 0 :tpush; :continue; }:{ 0 :drop; };
+        c 124 = ?{ st 36 0 :tpush; :continue; }:{ 0 :drop; };
+        c 94 = ?{ st 37 0 :tpush; :continue; }:{ 0 :drop; };
+        c 126 = ?{ st 38 0 :tpush; :continue; }:{ 0 :drop; };
+        c 33 = ?{ st 39 0 :tpush; :continue; }:{ 0 :drop; };
+        c 60 = ?{ st 44 0 :tpush; :continue; }:{ 0 :drop; };
+        c 62 = ?{ st 46 0 :tpush; :continue; }:{ 0 :drop; };
+        c 61 = ?{ st 50 0 :tpush; :continue; }:{ 0 :drop; };
+    };
+    st 0 0 :tpush;
+};
+
+// --- Java / C# Modifiers & Types ---
+
+:jc_is_mod<st:word sp:word> -> word {
+    st sp "public" :seqc st sp "private" :seqc :or st sp "protected" :seqc :or st sp "internal" :seqc :or
+    st sp "static" :seqc :or st sp "final" :seqc :or st sp "readonly" :seqc :or st sp "const" :seqc :or
+    st sp "virtual" :seqc :or st sp "override" :seqc :or st sp "abstract" :seqc :or st sp "sealed" :seqc :or
+    st sp "async" :seqc :or st sp "partial" :seqc :or st sp "synchronized" :seqc :or;
+};
+
+:jc_is_type<st:word sp:word> -> word {
+    st sp "int" :seqc st sp "long" :seqc :or st sp "short" :seqc :or st sp "byte" :seqc :or
+    st sp "uint" :seqc :or st sp "ulong" :seqc :or st sp "ushort" :seqc :or st sp "sbyte" :seqc :or
+    st sp "char" :seqc :or st sp "void" :seqc :or st sp "bool" :seqc :or st sp "boolean" :seqc :or
+    st sp "float" :seqc :or st sp "double" :seqc :or st sp "decimal" :seqc :or st sp "var" :seqc :or
+    st sp "String" :seqc :or st sp "string" :seqc :or st sp "Object" :seqc :or st sp "object" :seqc :or
+    st sp "final" :seqc :or st sp "const" :seqc :or;
+};
+
+:jc_skip_type<st:word> -> word {
+    [tname::0];
+    8 #{
+        st :tpeek 1 != ?{ :break; }:{ 0 :drop; };
+        [sp::st :tval];
+        st sp "final" :seqc st sp "const" :seqc :or ?{ st :tbump :drop; :continue; }:{ 0 :drop; };
+        sp -> tname;
+        st :tbump :drop;
+        :break;
+    };
+    // Skip optional generics <...> and array brackets []
+    st :tpeek 44 = ?{
+        [d::0];
+        32 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 44 = ?{ d 1 + -> d; }:{ 0 :drop; }; tk 46 = ?{ d 1 - -> d; }:{ 0 :drop; }; st :tbump :drop; d 0 = ?{ :break; }:{ 0 :drop; }; };
+    }:{ 0 :drop; };
+    4 #{
+        st :tpeek 14 = st :tpeek1 15 = :and ?{ st :tbump :drop; st :tbump :drop; }:{ :break; };
+    };
+    tname;
+};
+
+// --- Java / C# Expressions ---
+
+:jc_binop<tk:word> -> word {
+    tk 49 = ?{ 1 8 << 18 | :return; }:{ 0 :drop; };
+    tk 48 = ?{ 2 8 << 17 | :return; }:{ 0 :drop; };
+    tk 36 = ?{ 3 8 << 7 | :return; }:{ 0 :drop; };
+    tk 37 = ?{ 4 8 << 8 | :return; }:{ 0 :drop; };
+    tk 35 = ?{ 5 8 << 6 | :return; }:{ 0 :drop; };
+    tk 42 = ?{ 6 8 << 11 | :return; }:{ 0 :drop; };
+    tk 43 = ?{ 6 8 << 12 | :return; }:{ 0 :drop; };
+    tk 44 = ?{ 7 8 << 13 | :return; }:{ 0 :drop; };
+    tk 45 = ?{ 7 8 << 14 | :return; }:{ 0 :drop; };
+    tk 46 = ?{ 7 8 << 15 | :return; }:{ 0 :drop; };
+    tk 47 = ?{ 7 8 << 16 | :return; }:{ 0 :drop; };
+    tk 40 = ?{ 8 8 << 9 | :return; }:{ 0 :drop; };
+    tk 41 = ?{ 8 8 << 10 | :return; }:{ 0 :drop; };
+    tk 30 = ?{ 9 8 << 1 | :return; }:{ 0 :drop; };
+    tk 31 = ?{ 9 8 << 2 | :return; }:{ 0 :drop; };
+    tk 32 = ?{ 10 8 << 3 | :return; }:{ 0 :drop; };
+    tk 33 = ?{ 10 8 << 4 | :return; }:{ 0 :drop; };
+    tk 34 = ?{ 10 8 << 5 | :return; }:{ 0 :drop; };
+    0;
+};
+
+:jc_arr_read<st:word aname:word alen:word idx_e:word> -> word {
+    st idx_e 0 :nget 30 = ?{
+        [iv::st idx_e 1 :nget];
+        st 33 st st aname st "_" :sp_cstr :sp_cat iv :sp_cat_u64 0 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    [acc::st 30 0 0 0 0 :nnew];
+    [i::alen];
+    alen #{
+        i 1 - -> i;
+        [el::st st aname st "_" :sp_cstr :sp_cat i :sp_cat_u64];
+        [cond::st 34 11 idx_e st 30 i 0 0 0 :nnew 0 :nnew];
+        st 37 cond st 33 el 0 0 0 :nnew acc 0 :nnew -> acc;
+    };
+    acc;
+};
+
+:jc_call_args<st:word> -> word {
+    [head::0];
+    st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    64 #{
+        [k::st :tpeek];
+        k 11 = k 0 = :or ?{ :break; }:{ 0 :drop; };
+        [e::st 1 :jc_expr];
+        st head e :nadd -> head;
+        st :tpeek 17 = ?{ st :tbump :drop; }:{ :break; };
+    };
+    st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    head;
+};
+
+:jc_primary<st:word> -> word {
+    [k::st :tpeek];
+    k 2 = ?{ [sp::st :tval]; st :tbump :drop; st 30 st sp :sp_u64 0 0 0 :nnew :return; }:{ 0 :drop; };
+    k 3 = ?{ [sp::st :tval]; st :tbump :drop; st 32 sp 0 0 0 :nnew :return; }:{ 0 :drop; };
+    k 10 = ?{
+        st :tbump :drop;
+        st :tpeek 1 = st st :tval :jc_is_type :and st :tpeek1 11 = :and ?{
+            st :tbump :drop;
+            st :tbump :drop;
+            st :jc_unary :return;
+        }:{ 0 :drop; };
+        [e::st 1 :jc_expr];
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        e :return;
+    }:{ 0 :drop; };
+    k 1 = ?{
+        [raw::st :tval];
+        st :tbump :drop;
+        st raw "true" :seqc ?{ st 31 1 0 0 0 :nnew :return; }:{ 0 :drop; };
+        st raw "false" :seqc ?{ st 31 0 0 0 0 :nnew :return; }:{ 0 :drop; };
+        st raw "null" :seqc ?{ st 30 0 0 0 0 :nnew :return; }:{ 0 :drop; };
+        st raw "this" :seqc ?{ st 33 st "self" :sp_cstr 0 0 0 :nnew :return; }:{ 0 :drop; };
+
+        st :tpeek 10 = ?{
+            [args::st :jc_call_args];
+            st 36 st raw :san_id args 0 0 :nnew :return;
+        }:{ 0 :drop; };
+
+        [cur_cls::st 392 :r64];
+        cur_cls 0 != ?{
+            st 11 raw cur_cls :sfind2 0 != ?{
+                st 33 st st "self_" :sp_cstr raw :sp_cat 0 0 0 :nnew :return;
+            }:{ 0 :drop; };
+        }:{ 0 :drop; };
+
+        st 33 st raw :san_id 0 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    st 30 0 0 0 0 :nnew;
+};
+
+:jc_postfix<st:word> -> word {
+    [e::st :jc_primary];
+    64 #{
+        [k::st :tpeek];
+        k 18 = ?{
+            st :tbump :drop;
+            [mem::st :tval];
+            st :tbump :drop;
+            st :tpeek 10 = ?{
+                [args::st :jc_call_args];
+                // Math.abs / Math.Abs / Math.min / Math.Min / Math.max / Math.Max / Math.pow / Math.Pow / Math.sqrt / Math.Sqrt
+                st e 0 :nget 33 = st st e 1 :nget "Math" :seqc :and ?{
+                    st mem "abs" :seqc st mem "Abs" :seqc :or ?{ st 208 st 208 :r64 1 | :w64; st 36 st "__jud_abs" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "min" :seqc st mem "Min" :seqc :or ?{ st 208 st 208 :r64 2 | :w64; st 36 st "__jud_min" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "max" :seqc st mem "Max" :seqc :or ?{ st 208 st 208 :r64 4 | :w64; st 36 st "__jud_max" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "pow" :seqc st mem "Pow" :seqc :or ?{ st 208 st 208 :r64 8 | :w64; st 36 st "__jud_pow" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                    st mem "sqrt" :seqc st mem "Sqrt" :seqc :or ?{ st 208 st 208 :r64 16 | :w64; st 36 st "__jud_isqrt" :sp_cstr args 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                }:{ 0 :drop; };
+                // Instance method or static class method
+                st e 0 :nget 33 = ?{
+                    [vn::st e 1 :nget];
+                    [vi::st 5 vn :sfind];
+                    vi 0 != ?{
+                        [sname::st vi 2 :sget];
+                        [si::st 2 sname :sfind];
+                        [fargs::0];
+                        si 0 != ?{
+                            [fld::st si 3 :sget];
+                            64 #{
+                                fld 0 = ?{ :break; }:{ 0 :drop; };
+                                [fv::st st vn st "_" :sp_cstr :sp_cat st fld 1 :nget :sp_cat];
+                                st fargs st 33 fv 0 0 0 :nnew :nadd -> fargs;
+                                st fld 7 :nget -> fld;
+                            };
+                        }:{ 0 :drop; };
+                        st fargs args :nadd -> fargs;
+                        [mfn::st st sname st "_" :sp_cstr :sp_cat mem :sp_cat];
+                        st 36 mfn fargs 0 0 :nnew -> e;
+                        :continue;
+                    }:{ 0 :drop; };
+                    [mi::st 3 mem vn :sfind2];
+                    mi 0 != ?{
+                        st 36 st mi 3 :sget args 0 0 :nnew -> e;
+                        :continue;
+                    }:{ 0 :drop; };
+                }:{ 0 :drop; };
+                st 36 st mem :san_id args 0 0 :nnew -> e;
+                :continue;
+            }:{ 0 :drop; };
+            // Property/Enum/Field access
+            st e 0 :nget 33 = ?{
+                [vn::st e 1 :nget];
+                // arr.length / arr.Length
+                st mem "length" :seqc st mem "Length" :seqc :or ?{
+                    [ai::st 6 vn :sfind];
+                    ai 0 != ?{ st 30 st ai 2 :sget 0 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                }:{ 0 :drop; };
+                // Enum.Variant
+                [ei::st 4 mem vn :sfind2];
+                ei 0 != ?{ st 30 st ei 3 :sget 0 0 0 :nnew -> e; :continue; }:{ 0 :drop; };
+                // Field read obj.x -> obj_x
+                st 33 st st vn st "_" :sp_cstr :sp_cat mem :sp_cat 0 0 0 :nnew -> e;
+            }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+        k 14 = ?{
+            st :tbump :drop;
+            [idx::st 1 :jc_expr];
+            st :tpeek 15 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            st e 0 :nget 33 = ?{
+                [vn::st e 1 :nget];
+                [ai::st 6 vn :sfind];
+                ai 0 != ?{ st vn st ai 2 :sget idx :jc_arr_read -> e; }:{ 0 :drop; };
+            }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+        :break;
+    };
+    e;
+};
+
+:jc_unary<st:word> -> word {
+    [k::st :tpeek];
+    k 31 = ?{ st :tbump :drop; st 35 1 st :jc_unary 0 0 :nnew :return; }:{ 0 :drop; };
+    k 30 = ?{ st :tbump :drop; st :jc_unary :return; }:{ 0 :drop; };
+    k 39 = ?{ st :tbump :drop; st 35 2 st :jc_unary 0 0 :nnew :return; }:{ 0 :drop; };
+    k 38 = ?{ st :tbump :drop; st 35 3 st :jc_unary 0 0 :nnew :return; }:{ 0 :drop; };
+    st :jc_postfix;
+};
+
+:jc_expr<st:word min_p:word> -> word {
+    [lhs::st :jc_unary];
+    256 #{
+        [info::st :tpeek :jc_binop];
+        info 0 = ?{ :break; }:{ 0 :drop; };
+        [prec::info 8 >>];
+        [op::info 255 &];
+        prec min_p < ?{ :break; }:{ 0 :drop; };
+        st :tbump :drop;
+        [rhs::st prec 1 + :jc_expr];
+        st 34 op lhs rhs 0 :nnew -> lhs;
+    };
+    min_p 1 = st :tpeek 23 = :and ?{
+        st :tbump :drop;
+        [te::st 1 :jc_expr];
+        st :tpeek 19 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [ee::st 1 :jc_expr];
+        st 37 lhs te ee 0 :nnew :return;
+    }:{ 0 :drop; };
+    lhs;
+};
+
+// --- Java / C# Statements ---
+
+:jc_var_or_expr<st:word consume_semi:word> -> word {
+    // System.out.println(...) / System.out.print(...)
+    st "System" :tkw st :tpeek1 18 = :and ?{
+        [save::st 32 :r64];
+        st :tbump :drop; st :tbump :drop;
+        st "out" :tkw ?{
+            st :tbump :drop;
+            st :tpeek 18 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            st :tbump :drop; // println / print
+            [args::st :jc_call_args];
+            consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+            [last::args];
+            64 #{ last 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget -> last; };
+            last 0 = ?{ st 30 0 0 0 0 :nnew -> last; }:{ 0 :drop; };
+            st 16 last 0 0 0 :nnew :return;
+        }:{ st 32 save :w64; };
+    }:{ 0 :drop; };
+
+    // Console.WriteLine(...) / Console.Write(...)
+    st "Console" :tkw st :tpeek1 18 = :and ?{
+        [save::st 32 :r64];
+        st :tbump :drop; st :tbump :drop;
+        [m::st :tval];
+        st m "WriteLine" :seqc st m "Write" :seqc :or ?{
+            st :tbump :drop;
+            [args::st :jc_call_args];
+            consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+            [last::args];
+            64 #{ last 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget -> last; };
+            last 0 = ?{ st 30 0 0 0 0 :nnew -> last; }:{ 0 :drop; };
+            st 16 last 0 0 0 :nnew :return;
+        }:{ st 32 save :w64; };
+    }:{ 0 :drop; };
+
+    // Check typed var decl: Type name = ...
+    [is_decl::0];
+    st :tpeek 1 = ?{
+        [sp::st :tval];
+        st sp :jc_is_type st 2 sp :sfind 0 != :or ?{
+            [nk::st :tpeek1];
+            nk 1 = nk 14 = :or ?{ 1 -> is_decl; }:{ 0 :drop; };
+        }:{ 0 :drop; };
+    }:{ 0 :drop; };
+
+    is_decl 0 != ?{
+        [tname::st :jc_skip_type];
+        [vn::st st :tval :san_id];
+        st :tbump :drop;
+        // C/Java trailing array brackets: int arr[] = ...
+        st :tpeek 14 = st :tpeek1 15 = :and ?{ st :tbump :drop; st :tbump :drop; }:{ 0 :drop; };
+        st :tpeek 50 = ?{
+            st :tbump :drop;
+            // new Class(...) or new int[] { ... }
+            st "new" :tkw ?{
+                st :tbump :drop;
+                [cn::st :jc_skip_type];
+                // Array literal: new int[] { 1, 2, 3 }
+                st :tpeek 12 = ?{
+                    st :tbump :drop;
+                    [decls::0];
+                    [ac::0];
+                    256 #{
+                        st :tpeek 13 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+                        [ee::st 1 :jc_expr];
+                        [av::st st vn st "_" :sp_cstr :sp_cat ac :sp_cat_u64];
+                        st decls st 10 av ee 1 0 :nnew :nadd -> decls;
+                        ac 1 + -> ac;
+                        st :tpeek 17 = ?{ st :tbump :drop; }:{ :break; };
+                    };
+                    st :tpeek 13 = ?{ st :tbump :drop; }:{ 0 :drop; };
+                    consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+                    st 6 vn ac 0 0 :sadd :drop;
+                    decls :return;
+                }:{ 0 :drop; };
+                // Object instantiation: new Box(5, 6)
+                [args::st :jc_call_args];
+                consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+                [si::st 2 cn :sfind];
+                si 0 != ?{
+                    st 5 vn cn 0 0 :sadd :drop;
+                    [decls::0];
+                    [fld::st si 3 :sget];
+                    [arg::args];
+                    64 #{
+                        fld 0 = ?{ :break; }:{ 0 :drop; };
+                        [ae::arg 0 != ?{ arg }:{ st 30 0 0 0 0 :nnew }];
+                        [sv::st st vn st "_" :sp_cstr :sp_cat st fld 1 :nget :sp_cat];
+                        st decls st 10 sv ae 1 0 :nnew :nadd -> decls;
+                        arg 0 != ?{ st arg 7 :nget -> arg; }:{ 0 :drop; };
+                        st fld 7 :nget -> fld;
+                    };
+                    decls :return;
+                }:{ 0 :drop; };
+                st 10 vn st 30 0 0 0 0 :nnew 1 0 :nnew :return;
+            }:{ 0 :drop; };
+
+            // Brace array literal: int[] a = { 1, 2, 3 };
+            st :tpeek 12 = ?{
+                st :tbump :drop;
+                [decls::0];
+                [ac::0];
+                256 #{
+                    st :tpeek 13 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+                    [ee::st 1 :jc_expr];
+                    [av::st st vn st "_" :sp_cstr :sp_cat ac :sp_cat_u64];
+                    st decls st 10 av ee 1 0 :nnew :nadd -> decls;
+                    ac 1 + -> ac;
+                    st :tpeek 17 = ?{ st :tbump :drop; }:{ :break; };
+                };
+                st :tpeek 13 = ?{ st :tbump :drop; }:{ 0 :drop; };
+                consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+                st 6 vn ac 0 0 :sadd :drop;
+                decls :return;
+            }:{ 0 :drop; };
+
+            [init::st 1 :jc_expr];
+            consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+            st 10 vn init 1 0 :nnew :return;
+        }:{ 0 :drop; };
+        consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+        st 10 vn st 30 0 0 0 0 :nnew 1 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    // Prefix ++ / --
+    st :tpeek 61 = st :tpeek 62 = :or ?{
+        [op::st :tbump 61 = ?{ 1 }:{ 2 }];
+        [lhs::st :jc_postfix];
+        consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+        st 11 st lhs 1 :nget st 34 op lhs st 30 1 0 0 0 :nnew 0 :nnew 0 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    [lhs::st 1 :jc_expr];
+    [ak::st :tpeek];
+    ak 61 = ak 62 = :or ?{
+        st :tbump :drop;
+        consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+        [op::ak 61 = ?{ 1 }:{ 2 }];
+        st 11 st lhs 1 :nget st 34 op lhs st 30 1 0 0 0 :nnew 0 :nnew 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    ak 50 >= ak 60 <= :and ?{
+        st :tbump :drop;
+        [rhs::st 1 :jc_expr];
+        consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+        [op::0];
+        ak 51 = ?{ 1 -> op; }:{ ak 52 = ?{ 2 -> op; }:{ ak 53 = ?{ 3 -> op; }:{
+        ak 54 = ?{ 4 -> op; }:{ ak 55 = ?{ 5 -> op; }:{ ak 56 = ?{ 6 -> op; }:{
+        ak 57 = ?{ 7 -> op; }:{ ak 58 = ?{ 8 -> op; }:{ ak 59 = ?{ 9 -> op; }:{
+        ak 60 = ?{ 10 -> op; }:{ 0 :drop; }; }; }; }; }; }; }; }; }; };
+        op 0 != ?{ st 34 op lhs rhs 0 :nnew -> rhs; }:{ 0 :drop; };
+        st 11 st lhs 1 :nget rhs 0 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    consume_semi 0 != st :tpeek 16 = :and ?{ st :tbump :drop; }:{ 0 :drop; };
+    st 17 lhs 0 0 0 :nnew;
+};
+
+:jc_stmt<st:word> -> word {
+    [k::st :tpeek];
+    k 0 = k 13 = :or ?{ 0 :return; }:{ 0 :drop; };
+    k 16 = ?{ st :tbump :drop; 0 :return; }:{ 0 :drop; };
+    k 12 = ?{ st :jc_block :return; }:{ 0 :drop; };
+
+    st "return" :tkw ?{
+        st :tbump :drop;
+        [rv::st 30 0 0 0 0 :nnew];
+        st :tpeek 16 != ?{ st 1 :jc_expr -> rv; }:{ 0 :drop; };
+        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        st 15 rv 0 0 0 :nnew :return;
+    }:{ 0 :drop; };
+    st "break" :tkw ?{ st :tbump :drop; st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; }; st 18 0 0 0 0 :nnew :return; }:{ 0 :drop; };
+    st "continue" :tkw ?{ st :tbump :drop; st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; }; st 19 0 0 0 0 :nnew :return; }:{ 0 :drop; };
+
+    st "if" :tkw ?{
+        st :tbump :drop;
+        st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [cond::st 1 :jc_expr];
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [tb::st :jc_stmt];
+        [eb::0];
+        st "else" :tkw ?{ st :tbump :drop; st :jc_stmt -> eb; }:{ 0 :drop; };
+        st 12 cond tb eb 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    st "while" :tkw ?{
+        st :tbump :drop;
+        st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [cond::st 1 :jc_expr];
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [body::st :jc_stmt];
+        st 13 cond body 65535 0 :nnew :return;
+    }:{ 0 :drop; };
+
+    st "do" :tkw ?{
+        st :tbump :drop;
+        [body::st :jc_stmt];
+        st "while" :tkw ?{ st :tbump :drop; }:{ 0 :drop; };
+        st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [cond::st 1 :jc_expr];
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [dv::st "_do_" :fresh_var];
+        [ld::st 10 dv st 30 1 0 0 0 :nnew 1 0 :nnew];
+        [wcond::st 34 18 st 34 11 st 33 dv 0 0 0 :nnew st 30 1 0 0 0 :nnew 0 :nnew cond 0 :nnew];
+        [clr::st 11 dv st 30 0 0 0 0 :nnew 0 0 :nnew];
+        st clr body :nadd -> body;
+        [wl::st 13 wcond body 65535 0 :nnew];
+        st ld wl :nadd :return;
+    }:{ 0 :drop; };
+
+    st "for" :tkw ?{
+        st :tbump :drop;
+        st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [init::0];
+        st :tpeek 16 != ?{ st 0 :jc_var_or_expr -> init; }:{ 0 :drop; };
+        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [cond::st 31 1 0 0 0 :nnew];
+        st :tpeek 16 != ?{ st 1 :jc_expr -> cond; }:{ 0 :drop; };
+        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [post::0];
+        st :tpeek 11 != ?{ st 0 :jc_var_or_expr -> post; }:{ 0 :drop; };
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [body::st :jc_stmt];
+        post 0 != ?{
+            st body :scan_bc 2 & 0 != ?{
+                [cs::st "_jcnt_" :fresh_var];
+                st body 0 cs :lower_bc_blk -> body;
+                st st 10 cs st 30 0 0 0 0 :nnew 1 0 :nnew body :nadd -> body;
+            }:{ 0 :drop; };
+            st body post :nadd -> body;
+        }:{ 0 :drop; };
+        [wl::st 13 cond body 65535 0 :nnew];
+        init 0 != ?{ st init wl :nadd :return; }:{ wl :return; };
+    }:{ 0 :drop; };
+
+    st "switch" :tkw ?{
+        st :tbump :drop;
+        st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [scr::st 1 :jc_expr];
+        st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        st :tpeek 12 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [sw::st "_sw_" :fresh_var];
+        [out::st 10 sw scr 0 0 :nnew];
+        [arms::1024 :ffi_buf_alloc];
+        [acnt::0];
+        [def_b::0];
+        64 #{
+            st :tpeek 13 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+            st "default" :tkw ?{
+                st :tbump :drop;
+                st :tpeek 19 = ?{ st :tbump :drop; }:{ 0 :drop; };
+                [db::0];
+                256 #{
+                    st :tpeek 13 = st :tpeek 0 = :or st "case" :tkw :or st "default" :tkw :or ?{ :break; }:{ 0 :drop; };
+                    st "break" :tkw ?{ st :tbump :drop; st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; }; :break; }:{ 0 :drop; };
+                    [s::st :jc_stmt];
+                    s 0 != ?{ st db s :nadd -> db; }:{ 0 :drop; };
+                };
+                db -> def_b;
+            }:{
+            st "case" :tkw ?{
+                st :tbump :drop;
+                [ce::st 1 :jc_expr];
+                st :tpeek 19 = ?{ st :tbump :drop; }:{ 0 :drop; };
+                [cond::st 34 11 st 33 sw 0 0 0 :nnew ce 0 :nnew];
+                [cb::0];
+                256 #{
+                    st :tpeek 13 = st :tpeek 0 = :or st "case" :tkw :or st "default" :tkw :or ?{ :break; }:{ 0 :drop; };
+                    st "break" :tkw ?{ st :tbump :drop; st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; }; :break; }:{ 0 :drop; };
+                    [s::st :jc_stmt];
+                    s 0 != ?{ st cb s :nadd -> cb; }:{ 0 :drop; };
+                };
+                arms acnt 16 * cond :w64;
+                arms acnt 16 * 8 + cb :w64;
+                acnt 1 + -> acnt;
+            }:{ st :tbump :drop; }; };
+        };
+        st :tpeek 13 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        [chain::def_b];
+        [i::acnt];
+        acnt #{
+            i 1 - -> i;
+            st 12 arms i 16 * :r64 arms i 16 * 8 + :r64 chain 0 :nnew -> chain;
+        };
+        arms :ffi_buf_free :drop;
+        st out chain :nadd :return;
+    }:{ 0 :drop; };
+
+    st 1 :jc_var_or_expr;
+};
+
+:jc_block<st:word> -> word {
+    st :tpeek 12 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    [head::0];
+    10000 #{
+        [k::st :tpeek];
+        k 13 = k 0 = :or ?{ :break; }:{ 0 :drop; };
+        [s::st :jc_stmt];
+        s 0 != ?{ st head s :nadd -> head; }:{ 0 :drop; };
+    };
+    st :tpeek 13 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    head;
+};
+
+// --- Java / C# Top-Level Parser ---
+
+:jc_parse_method<st:word raw:word cls_sp:word is_static:word> -> word {
+    [sym_mark::st 112 :r64];
+    [is_main::st raw "main" :seqc st raw "Main" :seqc :or];
+    [fnm::is_main ?{ st "main" :sp_cstr }:{ st raw :san_id }];
+    [params::0];
+    is_static 0 = cls_sp 0 != :and is_main 0 = :and ?{
+        st st cls_sp st "_" :sp_cstr :sp_cat raw :sp_cat -> fnm;
+        st 5 st "self" :sp_cstr cls_sp 0 0 :sadd :drop;
+        [si::st 2 cls_sp :sfind];
+        si 0 != ?{
+            [fld::st si 3 :sget];
+            64 #{
+                fld 0 = ?{ :break; }:{ 0 :drop; };
+                [sp_p::st st "self_" :sp_cstr st fld 1 :nget :sp_cat];
+                st params st 3 sp_p 0 0 0 :nnew :nadd -> params;
+                st fld 7 :nget -> fld;
+            };
+        }:{ 0 :drop; };
+    }:{ 0 :drop; };
+
+    // Params
+    st :tpeek 10 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    32 #{
+        st :tpeek 11 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+        st :jc_skip_type :drop;
+        st :tpeek 1 = ?{
+            [pn::st st :tval :san_id];
+            st :tbump :drop;
+            is_main 0 = ?{ st params st 3 pn 0 0 0 :nnew :nadd -> params; }:{ 0 :drop; };
+        }:{ 0 :drop; };
+        st :tpeek 17 = ?{ st :tbump :drop; }:{ :break; };
+    };
+    st :tpeek 11 = ?{ st :tbump :drop; }:{ 0 :drop; };
+    // Skip optional throws ...
+    st "throws" :tkw ?{
+        st :tbump :drop;
+        16 #{ st :tpeek 12 = st :tpeek 16 = :or st :tpeek 0 = :or ?{ :break; }:{ st :tbump :drop; }; };
+    }:{ 0 :drop; };
+
+    [body::0];
+    // C# expression-bodied method: => expr;
+    st :tpeek 22 = ?{
+        st :tbump :drop;
+        st 392 is_static 0 = ?{ cls_sp }:{ 0 } :w64;
+        [e::st 1 :jc_expr];
+        st 392 0 :w64;
+        st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+        st 15 e 0 0 0 :nnew -> body;
+    }:{
+        st 392 is_static 0 = ?{ cls_sp }:{ 0 } :w64;
+        st :jc_block -> body;
+        st 392 0 :w64;
+    };
+
+    st 112 sym_mark :w64;
+    cls_sp 0 != ?{ st 3 raw cls_sp fnm is_static :sadd :drop; }:{ 0 :drop; };
+
+    [last::body];
+    20000 #{ last 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget 0 = ?{ :break; }:{ 0 :drop; }; st last 7 :nget -> last; };
+    last 0 = ?{ st 15 st 30 0 0 0 0 :nnew 0 0 0 :nnew -> body; }:{
+        st last 0 :nget 15 != ?{ st body st 15 st 30 0 0 0 0 :nnew 0 0 0 :nnew :nadd -> body; }:{ 0 :drop; };
+    };
+    st 2 fnm params body 0 :nnew;
+};
+
+:jc_parse<st:word> -> void {
+    st :jc_lex;
+    [consts::0];
+    [funcs::0];
+    20000 #{
+        [k::st :tpeek];
+        k 0 = ?{ :break; }:{ 0 :drop; };
+
+        // Skip package / import / using / namespace header
+        st "package" :tkw st "import" :tkw :or st "using" :tkw :or ?{
+            64 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; st :tbump :drop; tk 16 = ?{ :break; }:{ 0 :drop; }; };
+            :continue;
+        }:{ 0 :drop; };
+        st "namespace" :tkw ?{
+            st :tbump :drop;
+            64 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; st :tbump :drop; tk 16 = tk 12 = :or ?{ :break; }:{ 0 :drop; }; };
+            :continue;
+        }:{ 0 :drop; };
+        // Skip C# attribute [Attr]
+        k 14 = ?{
+            [d::0];
+            64 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 14 = ?{ d 1 + -> d; }:{ 0 :drop; }; tk 15 = ?{ d 1 - -> d; }:{ 0 :drop; }; st :tbump :drop; d 0 = ?{ :break; }:{ 0 :drop; }; };
+            :continue;
+        }:{ 0 :drop; };
+        k 13 = k 16 = :or ?{ st :tbump :drop; :continue; }:{ 0 :drop; };
+
+        // Skip modifiers before enum/class/struct
+        16 #{
+            st :tpeek 1 = st st :tval :jc_is_mod :and ?{ st :tbump :drop; }:{ :break; };
+        };
+
+        // enum Name { A = 1, B = 2 }
+        st "enum" :tkw ?{
+            st :tbump :drop;
+            [en::st :tval];
+            st :tbump :drop;
+            st :tpeek 12 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            [nv::0];
+            128 #{
+                st :tpeek 13 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+                [vn::st :tval];
+                st :tbump :drop;
+                st :tpeek 50 = ?{
+                    st :tbump :drop;
+                    [ve::st 1 :jc_expr];
+                    st ve 0 :nget 30 = ?{ st ve 1 :nget -> nv; }:{ 0 :drop; };
+                }:{ 0 :drop; };
+                st 4 vn en nv 0 :sadd :drop;
+                [cn::st st en st "_" :sp_cstr :sp_cat vn :sp_cat];
+                st 1 cn nv nv 65536 >= 0 :sadd :drop;
+                st consts st 1 cn nv 0 0 :nnew :nadd -> consts;
+                nv 1 + -> nv;
+                st :tpeek 17 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            };
+            st :tpeek 13 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+
+        // class / struct Name { ... }
+        st "class" :tkw st "struct" :tkw :or ?{
+            st :tbump :drop;
+            [sn::st :tval];
+            st :tbump :drop;
+            // Skip extends / implements / : Base until '{'
+            64 #{ st :tpeek 12 = st :tpeek 0 = :or ?{ :break; }:{ st :tbump :drop; }; };
+            st :tpeek 12 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            [flds::0];
+            [fc::0];
+            [s_idx::st 2 sn 0 0 0 :sadd];
+            256 #{
+                st :tpeek 13 = st :tpeek 0 = :or ?{ :break; }:{ 0 :drop; };
+                st :tpeek 14 = ?{
+                    [d::0];
+                    64 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 14 = ?{ d 1 + -> d; }:{ 0 :drop; }; tk 15 = ?{ d 1 - -> d; }:{ 0 :drop; }; st :tbump :drop; d 0 = ?{ :break; }:{ 0 :drop; }; };
+                    :continue;
+                }:{ 0 :drop; };
+                [is_st::0];
+                [is_cn::0];
+                16 #{
+                    st :tpeek 1 != ?{ :break; }:{ 0 :drop; };
+                    [m::st :tval];
+                    st m :jc_is_mod 0 = ?{ :break; }:{ 0 :drop; };
+                    st m "static" :seqc ?{ 1 -> is_st; }:{ 0 :drop; };
+                    st m "const" :seqc st m "final" :seqc :or ?{ 1 -> is_cn; }:{ 0 :drop; };
+                    st :tbump :drop;
+                };
+                // Constructor Name(...) { ... }
+                st :tpeek 1 = st st :tval sn :seq :and st :tpeek1 10 = :and ?{
+                    st :tbump :drop;
+                    [pd::0];
+                    64 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 10 = ?{ pd 1 + -> pd; }:{ 0 :drop; }; tk 11 = ?{ pd 1 - -> pd; }:{ 0 :drop; }; st :tbump :drop; pd 0 = ?{ :break; }:{ 0 :drop; }; };
+                    st :tpeek 12 = ?{
+                        [bd::0];
+                        256 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; tk 12 = ?{ bd 1 + -> bd; }:{ 0 :drop; }; tk 13 = ?{ bd 1 - -> bd; }:{ 0 :drop; }; st :tbump :drop; bd 0 = ?{ :break; }:{ 0 :drop; }; };
+                    }:{ 0 :drop; };
+                    :continue;
+                }:{ 0 :drop; };
+                st :jc_skip_type :drop;
+                st :tpeek 1 = ?{
+                    [mnm::st :tval];
+                    st :tbump :drop;
+                    st :tpeek 10 = ?{
+                        st s_idx 2 fc :sset;
+                        st s_idx 3 flds :sset;
+                        [mf::st mnm sn is_st :jc_parse_method];
+                        mf 0 != ?{ st funcs mf :nadd -> funcs; }:{ 0 :drop; };
+                    }:{
+                        is_cn 0 != st :tpeek 50 = :and ?{
+                            st :tbump :drop;
+                            [ce::st 1 :jc_expr];
+                            st :tpeek 16 = ?{ st :tbump :drop; }:{ 0 :drop; };
+                            [cv::0];
+                            st ce 0 :nget 30 = ?{ st ce 1 :nget -> cv; }:{ 0 :drop; };
+                            [cn::st mnm :san_id];
+                            st 1 cn cv cv 65536 >= 0 :sadd :drop;
+                            st consts st 1 cn cv 0 0 :nnew :nadd -> consts;
+                        }:{
+                            st flds st 3 mnm 0 0 0 :nnew :nadd -> flds;
+                            st 11 mnm sn fc 0 :sadd :drop;
+                            fc 1 + -> fc;
+                            st s_idx 2 fc :sset;
+                            st s_idx 3 flds :sset;
+                            32 #{ [tk::st :tpeek]; tk 0 = ?{ :break; }:{ 0 :drop; }; st :tbump :drop; tk 16 = ?{ :break; }:{ 0 :drop; }; };
+                        };
+                    };
+                }:{ st :tbump :drop; };
+            };
+            st :tpeek 13 = ?{ st :tbump :drop; }:{ 0 :drop; };
+            :continue;
+        }:{ 0 :drop; };
+
+        st :tbump :drop;
+    };
+    st 368 consts :w64;
+    st 376 st funcs :inject_helpers :w64;
+};
